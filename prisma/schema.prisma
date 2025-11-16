@@ -1,0 +1,162 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================================================
+// SHOPIFY SESSION (from Shopify app template)
+// =====================================================================
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String    @db.Text
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+
+  @@index([shop])
+}
+
+// =====================================================================
+// TEVLO CORE MODELS
+// =====================================================================
+
+model Shop {
+  id                  String    @id @default(cuid())
+  shopDomain          String    @unique
+  accessToken         String    @db.Text
+  scope               String?
+  installedAt         DateTime  @default(now())
+  uninstalledAt       DateTime?
+  
+  // Tevlo-specific settings
+  phoneNumber         String?   @unique
+  forwardingNumber    String?
+  businessHours       Json?     // { monday: { open: "09:00", close: "17:00" }, ... }
+  faqTexts            Json?     // { shipping: "...", returns: "...", ... }
+  aiVoiceId           String?   // ElevenLabs voice ID
+  isActive            Boolean   @default(true)
+  
+  // Billing
+  subscriptionId      String?
+  subscriptionStatus  String?   // "active", "cancelled", "trial"
+  billingPeriodStart  DateTime?
+  billingPeriodEnd    DateTime?
+  minutesUsedThisMonth Int      @default(0)
+  
+  calls               Call[]
+  settings            ShopSetting[]
+  
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([shopDomain])
+  @@index([phoneNumber])
+}
+
+model Call {
+  id                String       @id @default(cuid())
+  shopId            String
+  shop              Shop         @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  // Call metadata
+  twilioCallSid     String       @unique
+  fromNumber        String
+  toNumber          String
+  status            String       // "in-progress", "completed", "failed", "no-answer"
+  
+  // Timing
+  startedAt         DateTime     @default(now())
+  answeredAt        DateTime?
+  endedAt           DateTime?
+  durationSeconds   Int          @default(0)
+  
+  // Shopify context (if found)
+  customerId        String?
+  customerName      String?
+  orderIds          String[]     @default([])
+  
+  // Call outcome
+  wasHandedOff      Boolean      @default(false)
+  handoffAt         DateTime?
+  sentiment         String?      // "positive", "neutral", "negative"
+  summary           String?      @db.Text
+  
+  turns             CallTurn[]
+  
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@index([shopId, startedAt])
+  @@index([twilioCallSid])
+  @@index([fromNumber])
+}
+
+model CallTurn {
+  id                String    @id @default(cuid())
+  callId            String
+  call              Call      @relation(fields: [callId], references: [id], onDelete: Cascade)
+  
+  // Turn metadata
+  speaker           String    // "caller" | "ai"
+  text              String    @db.Text
+  timestamp         DateTime  @default(now())
+  
+  // Technical metadata
+  audioUrl          String?
+  durationMs        Int?
+  toolsCalled       Json?     // [{ name: "getOrderStatus", args: {...}, result: {...} }]
+  
+  createdAt         DateTime  @default(now())
+
+  @@index([callId, timestamp])
+}
+
+model ShopSetting {
+  id        String   @id @default(cuid())
+  shopId    String
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  
+  key       String
+  value     String   @db.Text
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([shopId, key])
+  @@index([shopId])
+}
+
+// =====================================================================
+// RATE LIMITING & USAGE TRACKING (Postgres fallback if Redis unavailable)
+// =====================================================================
+
+model RateLimitLog {
+  id            String   @id @default(cuid())
+  shopId        String
+  endpoint      String   // "shopify_graphql", "twilio", etc.
+  requestCount  Int      @default(1)
+  windowStart   DateTime
+  
+  createdAt     DateTime @default(now())
+
+  @@unique([shopId, endpoint, windowStart])
+  @@index([shopId, endpoint, windowStart])
+}
